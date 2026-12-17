@@ -1,0 +1,100 @@
+# Runs the application-database seeder in a cloud environment, by hand.
+#
+# Nothing schedules the seeder -- see the README. This workflow is the
+# "trigger by hand" path for people who would rather click than install the AWS
+# CLI; it calls `scripts/run-seeder.sh`, the same script a terminal would, so
+# the two cannot drift apart.
+name: Seed an environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment to write to
+        type: choice
+        options: [nonprod, prod]
+        default: nonprod
+        required: true
+      action:
+        description: What the seeder should do
+        type: choice
+        options:
+          - "backfill: create the schema and generate history"
+          - "run: one round of signups, sessions, upgrades, churn and deletes"
+          - "add-column: add a column, to demonstrate schema evolution"
+        default: "run: one round of signups, sessions, upgrades, churn and deletes"
+        required: true
+      days:
+        description: "backfill only: days of history"
+        type: string
+        default: "120"
+      signups:
+        description: "backfill: signups per day. run: signups this round"
+        type: string
+        default: "40"
+      column:
+        description: "add-column only: <table>:<column>:<type>"
+        type: string
+        default: "users:marketing_opt_in:text"
+
+concurrency:
+  # One seeder at a time per environment. Two concurrent `backfill` runs would
+  # both create the schema and race on the same primary keys.
+  group: seed-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  seed:
+    name: Seed ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Assume the deploy role
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+          role-session-name: seed-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: Run the seeder
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACTION: ${{ inputs.action }}
+          DAYS: ${{ inputs.days }}
+          SIGNUPS: ${{ inputs.signups }}
+          COLUMN: ${{ inputs.column }}
+        run: |
+          set -euo pipefail
+
+          # The choice labels carry their own explanation; the command is the
+          # part before the colon.
+          action="${ACTION%%:*}"
+
+          case "$action" in
+            backfill)
+              args=(backfill --days "$DAYS" --signups-per-day "$SIGNUPS")
+              ;;
+            run)
+              args=(run --rounds 1 --signups "$SIGNUPS")
+              ;;
+            add-column)
+              IFS=':' read -r table column type <<< "$COLUMN"
+              if [[ -z "${table:-}" || -z "${column:-}" || -z "${type:-}" ]]; then
+                echo "::error::column must be <table>:<column>:<type>, got '${COLUMN}'"
+                exit 2
+              fi
+              args=(add-column --table "$table" --column "$column" --type "$type")
+              ;;
+            *)
+              echo "::error::unknown action '${action}'"
+              exit 2
+              ;;
+          esac
+
+          ./scripts/run-seeder.sh "$ENVIRONMENT" "${args[@]}"

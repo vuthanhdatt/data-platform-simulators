@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.9.9"
+
+jobs:
+  lint:
+    name: Lint and type-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --all-extras --group dev
+      - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --all-extras --group dev
+
+      # Started with `docker run` rather than as a service container: the schema
+      # this seeder writes is read downstream over logical replication, so the
+      # test server should behave like the real one, and a service container
+      # cannot override the image's command to set `wal_level`.
+      - name: Start Postgres
+        run: |
+          docker run -d --name appdb \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=appdb \
+            -p 5432:5432 \
+            public.ecr.aws/docker/library/postgres:16 \
+            -c wal_level=logical -c max_replication_slots=10 -c max_wal_senders=10
+          for _ in $(seq 1 30); do
+            docker exec appdb pg_isready -U postgres -d appdb && break
+            sleep 2
+          done
+
+      - name: Run every test
+        env:
+          APPDB_DSN: postgresql://postgres:postgres@localhost:5432/appdb
+        run: uv run pytest -q
+
+  images:
+    name: Build images
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ads-api
+            dockerfile: docker/ads-api/Dockerfile
+          - name: appdb-seeder
+            dockerfile: docker/appdb-seeder/Dockerfile
+    steps:
+      - uses: actions/checkout@v5
+
+      # `driver: docker` uses the daemon's own builder instead of starting a
+      # buildkit container, which would first be pulled from Docker Hub and
+      # rate-limited with it. It costs the Actions layer cache, because the
+      # docker driver cannot export one -- a slower build in exchange for a
+      # build that does not depend on Docker Hub having room for us.
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `github.repository` and not `repository_owner`, so the image is
+      # ghcr.io/<owner>/data-platform-simulators/<name>. The Terraform that
+      # launches these tasks names them that way, and a package path that
+      # disagrees with it is an image the cloud cannot pull.
+      - name: Work out the tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          # A pull request builds but does not publish.
+          push: ${{ github.event_name == 'push' }}
+          load: ${{ github.event_name != 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+
+      - name: Check the image runs
+        if: github.event_name != 'push'
+        run: |
+          image="ghcr.io/${{ github.repository }}/${{ matrix.name }}:sha-${{ github.sha }}"
+          case "${{ matrix.name }}" in
+            ads-api)
+              docker run -d --name probe -p 8000:8000 "$image"
+              for _ in $(seq 1 30); do
+                curl -fsS http://localhost:8000/healthz && break
+                sleep 2
+              done
+              curl -fsS http://localhost:8000/healthz
+              docker rm -f probe
+              ;;
+            appdb-seeder)
+              docker run --rm "$image" --help > /dev/null
+              ;;
+          esac
+
+      - name: Scan the image
+        id: scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.name }}:sha-${{ github.sha }}
+          format: sarif
+          output: trivy-${{ matrix.name }}.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+
+      - name: Publish the scan result
+        # Only when the scan actually produced a file; `always()` would upload a
+        # SARIF that was never written and bury the real failure under a second
+        # "Path does not exist".
+        if: ${{ !cancelled() && steps.scan.conclusion == 'success' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.name }}.sarif
+          category: trivy-${{ matrix.name }}
+
+  notify:
+    name: Report a failure
+    runs-on: ubuntu-latest
+    needs: [lint, test, images]
+    if: failure() && github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Post to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: ./scripts/notify_discord.sh failure "CI failed on ${{ github.ref_name }}"

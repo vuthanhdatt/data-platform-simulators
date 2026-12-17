@@ -1,0 +1,96 @@
+# The two simulated source systems, plus a Postgres for the application one to
+# live in. This stack exists for working on the simulators themselves.
+#
+# The data platform's own local stack (in data-platform-pipelines) runs these
+# same two images from GHCR alongside Airflow and Metabase; it does not build
+# them. Use that one to exercise a pipeline, this one to change a simulator.
+
+name: simulators
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:16-alpine
+    command:
+      # Not needed by the simulators, but the platform reads this database over
+      # logical replication, so the local server should behave like the one in
+      # the cloud rather than only like a place to put rows.
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_wal_senders=10
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: appdb
+    ports:
+      - "${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # `-h 127.0.0.1` is load-bearing. While the official image runs its
+      # initialisation scripts it starts a temporary server listening on a unix
+      # socket only, and a plain `pg_isready` succeeds against that -- so
+      # everything waiting for "healthy" starts, finds nothing on TCP, and fails
+      # with connection refused.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d appdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  ads-api:
+    build:
+      context: ..
+      dockerfile: docker/ads-api/Dockerfile
+    image: simulators/ads-api:local
+    environment:
+      ADS_API_KEY: ${ADS_API_KEY:-local-dev-key}
+      ADS_API_SEED: "42"
+      ADS_API_CAMPAIGNS: "24"
+      ADS_API_HISTORY_DAYS: "120"
+      # Non-zero on purpose: the consuming pipeline's retry and backoff should
+      # be exercised every day locally, not only in a unit test.
+      ADS_API_RATE_LIMIT_RATE: "0.08"
+      ADS_API_FAILURE_RATE: "0.04"
+      ADS_API_TICK_SECONDS: "120"
+    ports:
+      - "${ADS_API_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  # Creates the application schema and 120 days of history, then exits.
+  appdb-init:
+    build:
+      context: ..
+      dockerfile: docker/appdb-seeder/Dockerfile
+    image: simulators/appdb-seeder:local
+    command: ["backfill", "--days", "120", "--signups-per-day", "40"]
+    environment:
+      APPDB_DSN: postgresql://postgres:postgres@postgres:5432/appdb
+      ADS_API_BASE_URL: http://ads-api:8000
+      ADS_API_KEY: ${ADS_API_KEY:-local-dev-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ads-api:
+        condition: service_healthy
+    restart: "no"
+
+  # Keeps the application database changing: signups, sessions, plan upgrades,
+  # churn and hard deletes.
+  appdb-seeder:
+    image: simulators/appdb-seeder:local
+    command: ["run", "--interval", "30", "--signups", "5"]
+    environment:
+      APPDB_DSN: postgresql://postgres:postgres@postgres:5432/appdb
+      ADS_API_BASE_URL: http://ads-api:8000
+      ADS_API_KEY: ${ADS_API_KEY:-local-dev-key}
+    depends_on:
+      appdb-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

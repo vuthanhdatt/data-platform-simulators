@@ -1,0 +1,53 @@
+[project]
+name = "simulators"
+version = "0.1.0"
+description = "Simulated source systems for the AWS + Snowflake data platform demo: a mock advertising API and an application database"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "typer>=0.15.0",
+    "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+# Split so each image installs only its own half: the ads API has no reason to
+# carry psycopg2 and the seeder has no reason to carry uvicorn.
+api = ["fastapi>=0.115", "uvicorn[standard]>=0.32"]
+appdb = ["psycopg2-binary>=2.9.9", "faker>=30.0"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-requests",
+    "httpx>=0.28",
+]
+
+[project.scripts]
+simulators-appdb = "simulators.appdb.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/simulators"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["simulators"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["appdb: needs a live Postgres (set APPDB_DSN)"]
+filterwarnings = ["ignore::DeprecationWarning"]
