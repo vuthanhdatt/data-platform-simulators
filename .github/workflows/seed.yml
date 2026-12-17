@@ -59,7 +59,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
           role-session-name: seed-${{ inputs.environment }}-${{ github.run_id }}
 
       - name: Run the seeder
