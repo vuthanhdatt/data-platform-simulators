@@ -47,5 +47,5 @@ No pattern is planted by country or signup channel. A difference there is noise.
 ## Checking an analysis
 
 `backfill` writes `summary.json`: these targets, plus exact cohort counts and MRR
-taken from the generator's own state. In data-platform-dbt, `make
-workspace-check` compares the marts with both.
+taken from the generator's own state. In data-platform-dbt,
+`scripts/check_answer_key.py` compares the marts with both.
