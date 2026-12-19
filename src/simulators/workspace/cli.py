@@ -40,6 +40,19 @@ def init(dsn: Dsn) -> None:
     typer.echo("Workspace schema ready.")
 
 
+@app.command("drop")
+def drop(dsn: Dsn) -> None:
+    """Drops the workspace tables and nothing else in the database."""
+    connection = psycopg2.connect(dsn)
+    with connection, connection.cursor() as cursor:
+        cursor.execute(
+            "DROP TABLE IF EXISTS app.invoices, app.subscription_changes, "
+            "app.member_activity, app.workspace_members, app.workspaces"
+        )
+    connection.close()
+    typer.echo("Workspace tables dropped.")
+
+
 @app.command("backfill")
 def backfill(
     dsn: Dsn,
@@ -65,7 +78,7 @@ def backfill(
         if row and row[0]:
             # The same seed would collide on primary keys and a different one
             # would mix two histories, making the summary wrong either way.
-            typer.echo("app.workspaces is not empty; start from a fresh database.", err=True)
+            typer.echo("app.workspaces is not empty; run `drop` first.", err=True)
             raise typer.Exit(1)
     for number, batch in enumerate(simulator.generate(months, workspaces), start=1):
         write_batch(connection, batch)

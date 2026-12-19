@@ -110,9 +110,12 @@ they have members, message volume, per-seat or flat pricing, annual or monthly
 billing, and one-time fees.
 
 ```bash
-make workspace-seed    # its own Postgres on :55433, plus .local/summary.json
-make workspace-down    # delete it
+make workspace-seed    # new tables in the app's Postgres, plus .local/summary.json
+make workspace-down    # drop those tables
 ```
+
+It shares the `appdb` database on :55432 with the app simulator, so a Postgres
+has to be running: `make up` in `data-platform-pipelines`, or the stack below.
 
 The history is fixed by `SEED` and `END_DATE`: the same values give the same
 rows. What is planted in it, and what an analysis should recover, is in
