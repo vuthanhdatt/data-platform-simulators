@@ -26,6 +26,7 @@ dev = [
 
 [project.scripts]
 simulators-appdb = "simulators.appdb.cli:app"
+simulators-workspace = "simulators.workspace.cli:app"
 
 [build-system]
 requires = ["hatchling"]

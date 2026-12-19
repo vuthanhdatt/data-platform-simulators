@@ -102,6 +102,22 @@ Then let the next `ingest_app_db` run land it. The pipeline's schema contract is
 touching the pipeline — which is the whole demonstration, and the reason this is
 a one-line command here rather than a DAG over there.
 
+## The workspace product
+
+A second, separate application: two years of a Slack-style team workspace, built
+so that a retention analysis has something to find. Teams are the customers, and
+they have members, message volume, per-seat or flat pricing, annual or monthly
+billing, and one-time fees.
+
+```bash
+make workspace-seed    # its own Postgres on :55433, plus .local/summary.json
+make workspace-down    # delete it
+```
+
+The history is fixed by `SEED` and `END_DATE`: the same values give the same
+rows. What is planted in it, and what an analysis should recover, is in
+[docs/workspace-answer-key.md](docs/workspace-answer-key.md).
+
 ## Local development
 
 ```bash
